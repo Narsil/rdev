@@ -10,9 +10,6 @@ use x11::xlib;
 pub const TRUE: c_int = 1;
 pub const FALSE: c_int = 0;
 
-// A global for the callbacks.
-pub static mut KEYBOARD: Option<Keyboard> = None;
-
 pub fn convert_event(code: c_uchar, type_: c_int, x: f64, y: f64) -> Option<EventType> {
     match type_ {
         xlib::KeyPress => {
@@ -58,15 +55,14 @@ pub fn convert_event(code: c_uchar, type_: c_int, x: f64, y: f64) -> Option<Even
 }
 
 pub fn convert(
-    keyboard: &mut Option<Keyboard>,
+    keyboard: &mut Keyboard,
     code: c_uint,
     type_: c_int,
     x: f64,
     y: f64,
 ) -> Option<Event> {
     let event_type = convert_event(code as c_uchar, type_, x, y)?;
-    let kb: &mut Keyboard = (*keyboard).as_mut()?;
-    let name = kb.add(&event_type);
+    let name = keyboard.add(&event_type);
     Some(Event {
         event_type,
         time: SystemTime::now(),

@@ -31,9 +31,8 @@ static NSEventModifierFlagCommand: u64 = 1 << 20;
 
 const BUF_LEN: usize = 4;
 
-lazy_static::lazy_static! {
-    static ref QUEUE: dispatch::Queue = dispatch::Queue::main();
-}
+static QUEUE: std::sync::LazyLock<dispatch::Queue> =
+    std::sync::LazyLock::new(dispatch::Queue::main);
 
 #[cfg(target_os = "macos")]
 #[allow(clippy::duplicated_attributes)]

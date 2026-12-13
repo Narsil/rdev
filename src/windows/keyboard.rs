@@ -169,7 +169,7 @@ impl KeyboardState for Keyboard {
                 }
                 Key::ShiftRight => {
                     self.last_state[VK_SHIFT_] &= !HIGHBIT;
-                    self.last_state[VK_RSHIFT_] &= HIGHBIT;
+                    self.last_state[VK_RSHIFT_] &= !HIGHBIT;
                     None
                 }
                 _ => None,
@@ -182,5 +182,20 @@ impl KeyboardState for Keyboard {
     fn reset(&mut self) {
         self.last_state[16] = 0;
         self.last_state[20] = 0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shift_right_release_clears_state() {
+        let mut keyboard = Keyboard::new().unwrap();
+        keyboard.add(&EventType::KeyPress(Key::ShiftRight));
+        assert_eq!(keyboard.last_state[VK_RSHIFT_] & HIGHBIT, HIGHBIT);
+        keyboard.add(&EventType::KeyRelease(Key::ShiftRight));
+        assert_eq!(keyboard.last_state[VK_SHIFT_], 0);
+        assert_eq!(keyboard.last_state[VK_RSHIFT_], 0);
     }
 }

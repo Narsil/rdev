@@ -9,9 +9,11 @@ use input::event::pointer::{Axis, ButtonState};
 use input::{Event as LibEvent, Libinput, LibinputInterface};
 use libc::{O_RDONLY, O_RDWR, O_WRONLY};
 use std::fs::{File, OpenOptions};
+use std::io;
+use std::os::unix::io::AsRawFd;
 use std::os::unix::{fs::OpenOptionsExt, io::OwnedFd};
 use std::path::Path;
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 struct Interface;
 
@@ -80,7 +82,7 @@ impl LibinputInterface for Interface {
             .write((flags & O_WRONLY != 0) | (flags & O_RDWR != 0))
             .open(path)
             .map(|file| file.into())
-            .map_err(|err| err.raw_os_error().unwrap())
+            .map_err(|err| err.raw_os_error().unwrap_or(libc::EIO))
     }
     fn close_restricted(&mut self, fd: OwnedFd) {
         drop(File::from(fd));
@@ -92,15 +94,30 @@ where
     T: FnMut(Event) + 'static,
 {
     let mut input = Libinput::new_with_udev(Interface);
-    input.udev_assign_seat("seat0").unwrap();
+    input.udev_assign_seat("seat0").map_err(|()| {
+        ListenError::IoError(io::Error::other(
+            "could not assign seat0 to libinput (is the user in the `input` group?)",
+        ))
+    })?;
     let mut keyboard = Keyboard::new().map_err(|_| ListenError::KeyboardError)?;
+    let mut poll_fd = libc::pollfd {
+        fd: input.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
     loop {
-        input.dispatch().unwrap();
+        input.dispatch().map_err(ListenError::IoError)?;
         for libevent in &mut input {
             if let Some(event) = convert(&mut keyboard, libevent) {
                 callback(event);
             }
         }
-        std::thread::sleep(Duration::from_millis(1));
+        // Sleep until libinput has new events instead of busy looping.
+        if unsafe { libc::poll(&mut poll_fd, 1, -1) } < 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::Interrupted {
+                return Err(ListenError::IoError(error));
+            }
+        }
     }
 }

@@ -1,4 +1,3 @@
-use super::common::Display;
 use super::keyboard::Keyboard;
 use crate::rdev::{Button, Event, EventType, GrabError, Key, KeyboardState};
 use epoll::ControlOptions::{EPOLL_CTL_ADD, EPOLL_CTL_DEL};
@@ -50,7 +49,7 @@ fn get_sway_size() -> Option<(usize, usize)> {
         .stdout;
 
     let displays: Vec<SwayDisplay> = serde_json::from_slice(&output).ok()?;
-    let rect = &displays.get(0)?.rect;
+    let rect = &displays.first()?.rect;
     Some((rect.width, rect.height))
 }
 
@@ -62,7 +61,7 @@ fn get_hyprland_size() -> Option<(usize, usize)> {
         .stdout;
 
     let displays: Vec<HyprDisplay> = serde_json::from_slice(&output).ok()?;
-    let rect = &displays.get(0)?.active_workspace;
+    let rect = &displays.first()?.active_workspace;
     Some((rect.width, rect.height))
 }
 
@@ -72,13 +71,7 @@ impl Display {
     }
 
     pub fn get_size(&self) -> Option<(usize, usize)> {
-        if let Some(sway) = get_sway_size() {
-            Some(sway)
-        } else if let Some(hyprland) = get_hyprland_size() {
-            Some(hyprland)
-        } else {
-            None
-        }
+        get_sway_size().or_else(get_hyprland_size)
     }
 
     pub fn get_mouse_pos(&self) -> Option<(usize, usize)> {
@@ -482,7 +475,7 @@ where
 }
 
 static DEV_PATH: &str = "/dev/input";
-const INOTIFY_DATA: u64 = u64::max_value();
+const INOTIFY_DATA: u64 = u64::MAX;
 const EPOLLIN: epoll::Events = epoll::Events::EPOLLIN;
 
 /// Whether to continue grabbing events or to stop
