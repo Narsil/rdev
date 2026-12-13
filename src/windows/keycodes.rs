@@ -10,6 +10,9 @@ macro_rules! decl_keycodes {
                 $(
                     Key::$key => Some($code),
                 )*
+                // Windows has no dedicated virtual key for the keypad Enter, it is
+                // VK_RETURN sent as an extended key.
+                Key::KpReturn => Some(0x0D),
                 Key::Unknown(code) => Some(code.try_into().ok()?),
                 _ => None,
             }
