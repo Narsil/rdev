@@ -1,26 +1,43 @@
 extern crate libc;
 extern crate x11;
-use super::common::{FALSE, KEYBOARD, convert};
+use super::common::{FALSE, convert};
 use super::keyboard::Keyboard;
 use crate::rdev::{Event, ListenError};
-use std::convert::TryInto;
+use std::cell::RefCell;
 use std::os::raw::{c_char, c_int, c_uchar, c_uint, c_ulong};
 use std::ptr::null;
 use x11::xlib;
 use x11::xrecord;
 
-static mut RECORD_ALL_CLIENTS: c_ulong = xrecord::XRecordAllClients;
-static mut GLOBAL_CALLBACK: Option<Box<dyn FnMut(Event)>> = None;
+struct ListenState {
+    keyboard: Keyboard,
+    callback: Box<dyn FnMut(Event)>,
+}
+
+thread_local! {
+    // `XRecordEnableContext` blocks and runs `record_callback` on the calling thread,
+    // so the state only needs to be reachable from that thread.
+    static STATE: RefCell<Option<ListenState>> = const { RefCell::new(None) };
+}
 
 pub fn listen<T>(callback: T) -> Result<(), ListenError>
 where
     T: FnMut(Event) + 'static,
 {
     let keyboard = Keyboard::new().ok_or(ListenError::KeyboardError)?;
+    STATE.with(|state| {
+        *state.borrow_mut() = Some(ListenState {
+            keyboard,
+            callback: Box::new(callback),
+        })
+    });
+    let result = unsafe { record() };
+    STATE.with(|state| state.borrow_mut().take());
+    result
+}
 
+unsafe fn record() -> Result<(), ListenError> {
     unsafe {
-        KEYBOARD = Some(keyboard);
-        GLOBAL_CALLBACK = Some(Box::new(callback));
         // Open displays
         let dpy_control = xlib::XOpenDisplay(null());
         if dpy_control.is_null() {
@@ -33,21 +50,25 @@ where
         }
 
         // Prepare record range
-        let mut record_range: xrecord::XRecordRange = *xrecord::XRecordAllocRange();
-        record_range.device_events.first = xlib::KeyPress as c_uchar;
-        record_range.device_events.last = xlib::MotionNotify as c_uchar;
+        let mut record_range = xrecord::XRecordAllocRange();
+        if record_range.is_null() {
+            return Err(ListenError::RecordContextError);
+        }
+        (*record_range).device_events.first = xlib::KeyPress as c_uchar;
+        (*record_range).device_events.last = xlib::MotionNotify as c_uchar;
 
         // Create context
-        let ptr = &raw mut RECORD_ALL_CLIENTS;
+        let mut all_clients: c_ulong = xrecord::XRecordAllClients;
         let context = xrecord::XRecordCreateContext(
             dpy_control,
             0,
-            &mut *ptr,
+            &mut all_clients,
             1,
-            &mut &mut record_range as *mut &mut xrecord::XRecordRange
-                as *mut *mut xrecord::XRecordRange,
+            &mut record_range,
             1,
         );
+        // The server keeps its own copy of the range.
+        xlib::XFree(record_range.cast());
 
         if context == 0 {
             return Err(ListenError::RecordContextError);
@@ -89,28 +110,33 @@ unsafe extern "C" fn record_callback(
     raw_data: *mut xrecord::XRecordInterceptData,
 ) {
     unsafe {
-        let data = raw_data.as_ref().unwrap();
-        if data.category != xrecord::XRecordFromServer {
+        let Some(data) = raw_data.as_ref() else {
             return;
-        }
+        };
+        // Every intercepted datum (including StartOfData, EndOfData, ...) is owned by
+        // us and has to be freed, not only the ones coming from the server.
+        if data.category == xrecord::XRecordFromServer
+            && !data.data.is_null()
+            && data.data_len as usize * 4 >= std::mem::size_of::<XRecordDatum>()
+        {
+            // Cast binary data
+            #[allow(clippy::cast_ptr_alignment)]
+            let xdatum = &*(data.data as *const XRecordDatum);
 
-        debug_assert!(data.data_len * 4 >= std::mem::size_of::<XRecordDatum>().try_into().unwrap());
-        // Cast binary data
-        #[allow(clippy::cast_ptr_alignment)]
-        let xdatum = (data.data as *const XRecordDatum).as_ref().unwrap();
+            let code: c_uint = xdatum.code.into();
+            let type_: c_int = xdatum.type_.into();
 
-        let code: c_uint = xdatum.code.into();
-        let type_: c_int = xdatum.type_.into();
+            let x = xdatum.root_x as f64;
+            let y = xdatum.root_y as f64;
 
-        let x = xdatum.root_x as f64;
-        let y = xdatum.root_y as f64;
-
-        let ptr = &raw mut KEYBOARD;
-        if let Some(event) = convert(&mut *ptr, code, type_, x, y) {
-            let ptr = &raw mut GLOBAL_CALLBACK;
-            if let Some(callback) = &mut *ptr {
-                callback(event);
-            }
+            STATE.with(|state| {
+                if let Ok(mut state) = state.try_borrow_mut()
+                    && let Some(state) = state.as_mut()
+                    && let Some(event) = convert(&mut state.keyboard, code, type_, x, y)
+                {
+                    (state.callback)(event);
+                }
+            });
         }
         xrecord::XRecordFreeData(raw_data);
     }

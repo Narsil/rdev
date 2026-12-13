@@ -3,10 +3,10 @@ name = "rdev"
 version = "0.6.0"
 authors = ["Nicolas Patry <patry.nicolas@protonmail.com>"]
 edition = "2024"
+rust-version = "1.88"
 
 description = "Listen and send keyboard and mouse events on Windows, Linux and MacOS."
 documentation = "https://docs.rs/rdev/"
-homepage = "https://github.com/Narsil/rdev"
 repository = "https://github.com/Narsil/rdev"
 readme = "README.md"
 keywords = ["input", "mouse", "testing", "keyboard", "automation"]
@@ -15,8 +15,6 @@ license = "MIT"
 
 [dependencies]
 serde = {version = "1.0", features = ["derive"], optional=true}
-lazy_static = "1.4"
-serde_json = { version = "1.0", optional = true }
 
 [features]
 default = []
@@ -39,6 +37,8 @@ objc2 = "0.6.1"
 
 [target.'cfg(all(target_family = "unix", not(target_os = "macos")))'.dependencies]
 libc = "0.2"
+# Used by the wayland `unstable_grab` implementation to parse compositor outputs.
+serde_json = { version = "1.0", optional = true }
 x11 = {version = "2.18", features = ["xlib", "xrecord", "xinput"], optional = true}
 evdev-rs = {version = "0.6", optional=true}
 epoll = {version = "4.1.0", optional=true}

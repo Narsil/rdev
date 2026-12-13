@@ -51,7 +51,7 @@ jobs:
           test: cargo test --verbose --all-features
 
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v5
     - name: CargoFmt
       run: rustup component add rustfmt
     - name: Dependencies

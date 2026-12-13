@@ -8,161 +8,175 @@ use input_linux::{
 use libc::{O_NONBLOCK, input_event};
 use std::fs::{File, OpenOptions};
 use std::os::unix::fs::OpenOptionsExt;
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-static HANDLE: LazyLock<Mutex<Option<UInputHandle<File>>>> = LazyLock::new(|| Mutex::new(None));
+/// The virtual uinput device, created lazily on the first simulated event.
+static HANDLE: Mutex<Option<UInputHandle<File>>> = Mutex::new(None);
 
-pub struct Handle;
+/// Number of hi-res wheel units for one wheel "click" (see linux/input-event-codes.h).
+const WHEEL_HI_RES_UNITS: i64 = 120;
 
-impl Handle {
-    pub fn new() -> Self {
-        let mut handle = HANDLE.lock().unwrap();
-        if handle.is_none() {
-            let file = OpenOptions::new()
-                .write(true)
-                .custom_flags(O_NONBLOCK)
-                .open("/dev/uinput")
-                .unwrap();
-            let uinput = UInputHandle::new(file);
-            uinput.set_evbit(EventKind::Key).unwrap();
-            uinput.set_evbit(EventKind::Relative).unwrap();
-            uinput.set_relbit(RelativeAxis::X).unwrap();
-            uinput.set_relbit(RelativeAxis::Y).unwrap();
-            uinput.set_relbit(RelativeAxis::Wheel).unwrap();
-            uinput.set_relbit(RelativeAxis::WheelHiRes).unwrap();
-
-            // Enable all keys
-            for key in UKey::iter() {
-                uinput.set_keybit(key).unwrap();
-            }
-            // Enable all keys
-            for rel in RelativeAxis::iter() {
-                uinput.set_relbit(rel).unwrap();
-            }
-
-            let input_id = InputId {
-                bustype: input_linux::sys::BUS_VIRTUAL,
-                vendor: 0x1234,
-                product: 0x5678,
-                version: 1,
-            };
-            let device_name = b"rdev virtual input";
-            uinput.create(&input_id, device_name, 0, &[]).unwrap();
-            *handle = Some(uinput);
-        }
-        Handle
+fn create_device() -> std::io::Result<UInputHandle<File>> {
+    let file = OpenOptions::new()
+        .write(true)
+        .custom_flags(O_NONBLOCK)
+        .open("/dev/uinput")?;
+    let uinput = UInputHandle::new(file);
+    uinput.set_evbit(EventKind::Key)?;
+    uinput.set_evbit(EventKind::Relative)?;
+    // Enable all keys and relative axes
+    for key in UKey::iter() {
+        uinput.set_keybit(key)?;
+    }
+    for rel in RelativeAxis::iter() {
+        uinput.set_relbit(rel)?;
     }
 
-    fn get_current_time() -> EventTime {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default();
-        EventTime::new(now.as_secs() as i64, now.subsec_micros() as i64)
-    }
+    let input_id = InputId {
+        bustype: input_linux::sys::BUS_VIRTUAL,
+        vendor: 0x1234,
+        product: 0x5678,
+        version: 1,
+    };
+    uinput.create(&input_id, b"rdev virtual input", 0, &[])?;
+    Ok(uinput)
+}
 
-    fn send_key_event(
-        &self,
-        handle: &UInputHandle<File>,
-        ukey: UKey,
-        state: KeyState,
-    ) -> Result<(), SimulateError> {
-        let time = Self::get_current_time();
-        let event = KeyEvent::new(time, ukey, state);
-        let event: input_event = InputEvent::from(event).into();
-        let sync = SynchronizeEvent::new(time, SynchronizeKind::Report, 0);
-        let sync: input_event = InputEvent::from(sync).into();
+fn current_time() -> EventTime {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    EventTime::new(now.as_secs() as i64, now.subsec_micros() as i64)
+}
 
-        handle.write(&[event, sync]).map_err(|_| SimulateError)?;
-        Ok(())
-    }
+fn key_event(time: EventTime, key: UKey, state: KeyState) -> input_event {
+    InputEvent::from(KeyEvent::new(time, key, state)).into()
+}
 
-    pub fn send(&self, event: &EventType) -> Result<(), SimulateError> {
-        let handle = HANDLE.lock().unwrap();
-        if let Some(handle) = handle.as_ref() {
-            match event {
-                EventType::KeyPress(key) => {
-                    if let Some(ukey) = ukey_from_key(*key) {
-                        self.send_key_event(handle, ukey, KeyState::PRESSED)?;
-                    }
-                }
-                EventType::KeyRelease(key) => {
-                    if let Some(ukey) = ukey_from_key(*key) {
-                        self.send_key_event(handle, ukey, KeyState::RELEASED)?;
-                    }
-                }
-                EventType::ButtonPress(button) => {
-                    let ukey = match button {
-                        Button::Left => UKey::ButtonLeft,
-                        Button::Right => UKey::ButtonRight,
-                        Button::Middle => UKey::ButtonMiddle,
-                        Button::Unknown(_) => return Err(SimulateError),
-                    };
-                    let time = Self::get_current_time();
-                    let event = KeyEvent::new(time, ukey, KeyState::PRESSED);
-                    let event: input_event = InputEvent::from(event).into();
-                    let sync = SynchronizeEvent::new(time, SynchronizeKind::Report, 0);
-                    let sync: input_event = InputEvent::from(sync).into();
-                    handle.write(&[event, sync]).map_err(|_| SimulateError)?;
-                }
-                EventType::ButtonRelease(button) => {
-                    let ukey = match button {
-                        Button::Left => UKey::ButtonLeft,
-                        Button::Right => UKey::ButtonRight,
-                        Button::Middle => UKey::ButtonMiddle,
-                        Button::Unknown(_) => return Err(SimulateError),
-                    };
-                    let time = Self::get_current_time();
-                    let event = KeyEvent::new(time, ukey, KeyState::RELEASED);
-                    let event: input_event = InputEvent::from(event).into();
-                    let sync = SynchronizeEvent::new(time, SynchronizeKind::Report, 0);
-                    let sync: input_event = InputEvent::from(sync).into();
-                    handle.write(&[event, sync]).map_err(|_| SimulateError)?;
-                }
-                EventType::MouseMove { x, y } => {
-                    let time = Self::get_current_time();
-                    // let reset_x = RelativeEvent::new(time, RelativeAxis::X, i32::MIN);
-                    // let reset_x: input_event = InputEvent::from(reset_x).into();
-                    // let reset_y = RelativeEvent::new(time, RelativeAxis::Y, i32::MIN);
-                    // let reset_y: input_event = InputEvent::from(reset_y).into();
-                    // let rsync = SynchronizeEvent::new(time, SynchronizeKind::Report, 0);
-                    // let rsync: input_event = InputEvent::from(rsync).into();
-                    // handle
-                    //     .write(&[reset_x, reset_y, rsync])
-                    //     .map_err(|_| SimulateError)?;
+fn relative_event(time: EventTime, axis: RelativeAxis, value: i32) -> input_event {
+    InputEvent::from(RelativeEvent::new(time, axis, value)).into()
+}
 
-                    let event_x = RelativeEvent::new(time, RelativeAxis::X, *x as i32);
-                    let event_x: input_event = InputEvent::from(event_x).into();
-                    let event_y = RelativeEvent::new(time, RelativeAxis::Y, *y as i32);
-                    let event_y: input_event = InputEvent::from(event_y).into();
-                    let sync = SynchronizeEvent::new(time, SynchronizeKind::Report, 0);
-                    let sync: input_event = InputEvent::from(sync).into();
-                    handle
-                        .write(&[event_x, event_y, sync])
-                        .map_err(|_| SimulateError)?;
-                }
-                EventType::Wheel { delta_x, delta_y } => {
-                    let time = Self::get_current_time();
-                    let event_x =
-                        RelativeEvent::new(time, RelativeAxis::WheelHiRes, (*delta_x * 120) as i32);
-                    let event_x: input_event = InputEvent::from(event_x).into();
-                    let event_y =
-                        RelativeEvent::new(time, RelativeAxis::WheelHiRes, (*delta_y * 120) as i32);
-                    let event_y: input_event = InputEvent::from(event_y).into();
-                    let sync = SynchronizeEvent::new(time, SynchronizeKind::Report, 0);
-                    let sync: input_event = InputEvent::from(sync).into();
-                    handle
-                        .write(&[event_x, event_y, sync])
-                        .map_err(|_| SimulateError)?;
-                }
-            }
-        }
-        Ok(())
+fn sync_event(time: EventTime) -> input_event {
+    InputEvent::from(SynchronizeEvent::new(time, SynchronizeKind::Report, 0)).into()
+}
+
+fn ukey_from_button(button: Button) -> Result<UKey, SimulateError> {
+    match button {
+        Button::Left => Ok(UKey::ButtonLeft),
+        Button::Right => Ok(UKey::ButtonRight),
+        Button::Middle => Ok(UKey::ButtonMiddle),
+        Button::Unknown(_) => Err(SimulateError),
     }
 }
 
+/// The relative axis events describing a wheel movement, each axis being sent both as
+/// a legacy (click) event and as a hi-res event so that every client understands it.
+fn wheel_events(delta_x: i64, delta_y: i64) -> Result<Vec<(RelativeAxis, i32)>, SimulateError> {
+    let mut events = Vec::with_capacity(4);
+    let axes = [
+        (
+            delta_x,
+            RelativeAxis::HorizontalWheel,
+            RelativeAxis::HorizontalWheelHiRes,
+        ),
+        (delta_y, RelativeAxis::Wheel, RelativeAxis::WheelHiRes),
+    ];
+    for (delta, axis, hi_res_axis) in axes {
+        if delta == 0 {
+            continue;
+        }
+        let clicks = i32::try_from(delta).map_err(|_| SimulateError)?;
+        let hi_res = delta
+            .checked_mul(WHEEL_HI_RES_UNITS)
+            .and_then(|value| i32::try_from(value).ok())
+            .ok_or(SimulateError)?;
+        events.push((axis, clicks));
+        events.push((hi_res_axis, hi_res));
+    }
+    Ok(events)
+}
+
+fn events_for(event: &EventType, time: EventTime) -> Result<Vec<input_event>, SimulateError> {
+    let mut events = match event {
+        EventType::KeyPress(key) => {
+            let ukey = ukey_from_key(*key).ok_or(SimulateError)?;
+            vec![key_event(time, ukey, KeyState::PRESSED)]
+        }
+        EventType::KeyRelease(key) => {
+            let ukey = ukey_from_key(*key).ok_or(SimulateError)?;
+            vec![key_event(time, ukey, KeyState::RELEASED)]
+        }
+        EventType::ButtonPress(button) => {
+            vec![key_event(
+                time,
+                ukey_from_button(*button)?,
+                KeyState::PRESSED,
+            )]
+        }
+        EventType::ButtonRelease(button) => {
+            vec![key_event(
+                time,
+                ukey_from_button(*button)?,
+                KeyState::RELEASED,
+            )]
+        }
+        EventType::MouseMove { x, y } => {
+            // uinput only knows relative motion here, x and y are a delta.
+            if !x.is_finite() || !y.is_finite() {
+                return Err(SimulateError);
+            }
+            vec![
+                relative_event(time, RelativeAxis::X, *x as i32),
+                relative_event(time, RelativeAxis::Y, *y as i32),
+            ]
+        }
+        EventType::Wheel { delta_x, delta_y } => wheel_events(*delta_x, *delta_y)?
+            .into_iter()
+            .map(|(axis, value)| relative_event(time, axis, value))
+            .collect(),
+    };
+    events.push(sync_event(time));
+    Ok(events)
+}
+
 pub fn simulate(event: &EventType) -> Result<(), SimulateError> {
-    let handle = Handle::new();
-    handle.send(event)?;
+    let events = events_for(event, current_time())?;
+    let mut handle = HANDLE.lock().unwrap_or_else(PoisonError::into_inner);
+    if handle.is_none() {
+        // Not having access to /dev/uinput is an error to report, not a reason to panic.
+        *handle = Some(create_device().map_err(|_| SimulateError)?);
+    }
+    let handle = handle.as_ref().ok_or(SimulateError)?;
+    handle.write(&events).map_err(|_| SimulateError)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn horizontal_and_vertical_wheel_use_their_own_axes() {
+        let events = wheel_events(2, -1).unwrap();
+        assert_eq!(
+            events,
+            vec![
+                (RelativeAxis::HorizontalWheel, 2),
+                (RelativeAxis::HorizontalWheelHiRes, 240),
+                (RelativeAxis::Wheel, -1),
+                (RelativeAxis::WheelHiRes, -120),
+            ]
+        );
+        assert!(wheel_events(0, 0).unwrap().is_empty());
+        assert!(wheel_events(i64::MAX, 0).is_err());
+    }
+
+    #[test]
+    fn unknown_keys_are_an_error() {
+        let time = current_time();
+        assert!(events_for(&EventType::KeyPress(crate::Key::Unknown(u32::MAX)), time).is_err());
+        assert!(events_for(&EventType::ButtonPress(Button::Unknown(9)), time).is_err());
+    }
 }

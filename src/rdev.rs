@@ -33,6 +33,46 @@ pub enum ListenError {
     KeyHookError(u32),
     /// Windows
     MouseHookError(u32),
+    /// Linux
+    IoError(std::io::Error),
+}
+
+impl Display for ListenError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            ListenError::EventTapError => write!(f, "could not create the event tap"),
+            ListenError::LoopSourceError => write!(f, "could not create the run loop source"),
+            ListenError::MissingDisplayError => write!(f, "could not open the display"),
+            ListenError::KeyboardError => write!(f, "could not create the keyboard state"),
+            ListenError::RecordContextEnablingError => {
+                write!(f, "could not enable the XRecord context")
+            }
+            ListenError::RecordContextError => write!(f, "could not create the XRecord context"),
+            ListenError::XRecordExtensionError => write!(f, "the XRecord extension is missing"),
+            ListenError::KeyHookError(code) => {
+                write!(f, "could not install the keyboard hook (error {code})")
+            }
+            ListenError::MouseHookError(code) => {
+                write!(f, "could not install the mouse hook (error {code})")
+            }
+            ListenError::IoError(err) => write!(f, "I/O error: {err}"),
+        }
+    }
+}
+
+impl std::error::Error for ListenError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            ListenError::IoError(err) => Some(err),
+            _ => None,
+        }
+    }
+}
+
+impl From<std::io::Error> for ListenError {
+    fn from(err: std::io::Error) -> ListenError {
+        ListenError::IoError(err)
+    }
 }
 
 /// Errors that occur when trying to grab OS events.
@@ -57,6 +97,34 @@ pub enum GrabError {
     SimulateError,
     IoError(std::io::Error),
 }
+
+impl Display for GrabError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            GrabError::EventTapError => write!(f, "could not create the event tap"),
+            GrabError::LoopSourceError => write!(f, "could not create the run loop source"),
+            GrabError::MissingDisplayError => write!(f, "could not open the display"),
+            GrabError::KeyboardError => write!(f, "could not create the keyboard state"),
+            GrabError::KeyHookError(code) => {
+                write!(f, "could not install the keyboard hook (error {code})")
+            }
+            GrabError::MouseHookError(code) => {
+                write!(f, "could not install the mouse hook (error {code})")
+            }
+            GrabError::SimulateError => write!(f, "could not simulate event"),
+            GrabError::IoError(err) => write!(f, "I/O error: {err}"),
+        }
+    }
+}
+
+impl std::error::Error for GrabError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            GrabError::IoError(err) => Some(err),
+            _ => None,
+        }
+    }
+}
 /// Errors that occur when trying to get display size.
 #[non_exhaustive]
 #[derive(Debug)]
@@ -64,6 +132,17 @@ pub enum DisplayError {
     NoDisplay,
     ConversionError,
 }
+
+impl Display for DisplayError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            DisplayError::NoDisplay => write!(f, "could not open the display"),
+            DisplayError::ConversionError => write!(f, "the display size does not fit in a u64"),
+        }
+    }
+}
+
+impl std::error::Error for DisplayError {}
 
 impl From<SimulateError> for GrabError {
     fn from(_: SimulateError) -> GrabError {

@@ -27,12 +27,14 @@ macro_rules! decl_keycodes {
 
 macro_rules! decl_keycodes_uinput {
     ($($key:path, $ukey:path),*) => {
-        pub const fn ukey_from_key(key: Key) -> Option<UKey> {
+        pub fn ukey_from_key(key: Key) -> Option<UKey> {
             match key {
                 $(
                     $key => Some($ukey),
                 )*
-                Key::Unknown(code) => Some(unsafe { std::mem::transmute::<u16, UKey>(code as u16) }),
+                // Only codes that are actual `UKey` variants are valid, anything else
+                // would be undefined behavior to transmute.
+                Key::Unknown(code) => UKey::from_code(u16::try_from(code).ok()?).ok(),
                 _ => None,
             }
         }
@@ -43,7 +45,7 @@ macro_rules! decl_keycodes_uinput {
                 $(
                     $ukey => $key,
                 )*
-                ukey => Key::Unknown(unsafe { std::mem::transmute::<UKey, u16>(ukey) } as u32),
+                ukey => Key::Unknown(ukey as u16 as u32),
             }
         }
     };
@@ -346,7 +348,9 @@ mod test {
     #[test]
     fn test_reversible_uinput() {
         for code in 0..u16::MAX {
-            let ukey = unsafe { std::mem::transmute::<u16, UKey>(code) };
+            let Ok(ukey) = UKey::from_code(code) else {
+                continue;
+            };
             let key = key_from_ukey(ukey);
             if let Some(ukey2) = ukey_from_key(key) {
                 assert_eq!(ukey, ukey2, "Key conversion mismatch for code: {}", code);
