@@ -2,23 +2,56 @@
 use crate::macos::keyboard::Keyboard;
 use crate::rdev::{Button, Event, EventType};
 use core::ptr::NonNull;
-use lazy_static::lazy_static;
+use objc2_core_foundation::CFMachPort;
 use objc2_core_graphics::{CGEvent, CGEventField, CGEventFlags, CGEventType};
 use std::convert::TryInto;
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::SystemTime;
 
 use crate::macos::keycodes::key_from_code_or_name;
 
 use super::keycodes::key_from_special_key;
 
-lazy_static! {
-    pub static ref LAST_FLAGS: Mutex<CGEventFlags> = Mutex::new(CGEventFlags(0));
-    pub static ref KEYBOARD_STATE: Mutex<Keyboard> = Mutex::new(Keyboard::new().unwrap());
-}
+pub static LAST_FLAGS: Mutex<CGEventFlags> = Mutex::new(CGEventFlags(0));
+pub static KEYBOARD_STATE: LazyLock<Mutex<Keyboard>> =
+    LazyLock::new(|| Mutex::new(Keyboard::new().expect("Keyboard::new never fails on macOS")));
 
 pub fn set_is_main_thread(b: bool) {
-    KEYBOARD_STATE.lock().unwrap().set_is_main_thread(b);
+    KEYBOARD_STATE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .set_is_main_thread(b);
+}
+
+/// macOS disables an event tap whose callback takes too long (or on some user input
+/// such as secure text fields). It then sends a special event to the callback: the
+/// tap has to be re-enabled or no event is ever delivered again.
+///
+/// Returns `true` if `event_type` was such a notification.
+pub fn reenable_tap_if_disabled(event_type: CGEventType, tap: Option<&CFMachPort>) -> bool {
+    if event_type == CGEventType::TapDisabledByTimeout
+        || event_type == CGEventType::TapDisabledByUserInput
+    {
+        if let Some(tap) = tap {
+            CGEvent::tap_enable(tap, true);
+        }
+        return true;
+    }
+    false
+}
+
+fn other_button(cg_event: NonNull<CGEvent>) -> Option<Button> {
+    let number = unsafe {
+        CGEvent::integer_value_field(
+            Some(cg_event.as_ref()),
+            CGEventField::MouseEventButtonNumber,
+        )
+    };
+    // 0 and 1 are the left and right buttons, 2 is the middle (center) button.
+    match number {
+        2 => Some(Button::Middle),
+        number => Some(Button::Unknown(number.try_into().ok()?)),
+    }
 }
 
 pub unsafe fn convert(
@@ -32,6 +65,8 @@ pub unsafe fn convert(
             CGEventType::LeftMouseUp => Some(EventType::ButtonRelease(Button::Left)),
             CGEventType::RightMouseDown => Some(EventType::ButtonPress(Button::Right)),
             CGEventType::RightMouseUp => Some(EventType::ButtonRelease(Button::Right)),
+            CGEventType::OtherMouseDown => Some(EventType::ButtonPress(other_button(cg_event)?)),
+            CGEventType::OtherMouseUp => Some(EventType::ButtonRelease(other_button(cg_event)?)),
             CGEventType::MouseMoved => {
                 let point = CGEvent::location(Some(cg_event.as_ref()));
                 // let point = cg_event.location();
@@ -47,7 +82,7 @@ pub unsafe fn convert(
                     y: point.y,
                 })
             }
-            CGEventType::RightMouseDragged => {
+            CGEventType::RightMouseDragged | CGEventType::OtherMouseDragged => {
                 let point = CGEvent::location(Some(cg_event.as_ref()));
                 Some(EventType::MouseMove {
                     x: point.x,
@@ -85,7 +120,7 @@ pub unsafe fn convert(
                 let key = key_from_code_or_name(code, None);
 
                 // Determine if this is a press or release based on flag changes
-                let mut global_flags = LAST_FLAGS.lock().unwrap();
+                let mut global_flags = LAST_FLAGS.lock().unwrap_or_else(PoisonError::into_inner);
                 if flags.contains(CGEventFlags::MaskShift)
                     && !global_flags.contains(CGEventFlags::MaskShift)
                 {
